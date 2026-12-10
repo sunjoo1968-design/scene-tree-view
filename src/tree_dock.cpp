@@ -3,17 +3,16 @@
 
 #include "tree_dock.h"
 #include "obs_bridge.h"
+#include "scene_actions.h"
 #include <QColor>
 #include <QApplication>
 #include <QClipboard>
-#include <QInputDialog>
 #include <QFileDialog>
 #include <QFile>
 #include <QSaveFile>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QColorDialog>
-#include <QDockWidget>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -22,8 +21,8 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QShortcut>
-#include <QLineEdit>
 #include <QMenu>
+#include <QPersistentModelIndex>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -34,7 +33,6 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSet>
-#include <QSortFilterProxyModel>
 #include <QStyle>
 #include <QStyleOptionViewItem>
 #include <QToolButton>
@@ -50,6 +48,12 @@
 #include <util/bmem.h>
 
 static const char *kMime = "application/x-scene-anchor";
+
+static QString obsLabel(const char *key, const char *fallback)
+{
+	const char *label = obs_frontend_get_locale_string(key);
+	return QString::fromUtf8(label && *label ? label : fallback);
+}
 
 static QIcon anchorIcon(const char *file)
 {
@@ -215,6 +219,8 @@ public:
 	using QTreeView::QTreeView;
 
 protected:
+	void keyboardSearch(const QString &) override {}
+
 	void mousePressEvent(QMouseEvent *event) override
 	{
 		// Opening the context menu must not select or switch a scene.
@@ -403,48 +409,15 @@ TreeDock::TreeDock()
 	lay->setContentsMargins(0, 0, 0, 0);
 	lay->setSpacing(2);
 
-	search_ = new QLineEdit(this);
-	search_->setPlaceholderText(QString::fromUtf8(obs_module_text("SceneAnchor.Search")));
-	search_->setClearButtonEnabled(true);
-	lay->addWidget(search_);
-
-	connect(search_, &QLineEdit::returnPressed, this, [this] {
-		if (search_->text().isEmpty())
-			return;
-		auto *b = ObsBridge::get();
-		for (QModelIndex i = proxy_->index(0, 0, QModelIndex()); i.isValid(); i = view_->indexBelow(i)) {
-			QStandardItem *it = itemAtSourceIndex(i);
-			if (!it || it->data(RoleKind).toInt() != RowPlan::Scene)
-				continue;
-			b->switchToScene(it->data(RoleUuid).toString());
-			return;
-		}
-	});
-	auto *escClear = new QShortcut(QKeySequence(Qt::Key_Escape), search_);
-	escClear->setContext(Qt::WidgetShortcut);
-	connect(escClear, &QShortcut::activated, search_, &QLineEdit::clear);
-	connect(ObsBridge::get(), &ObsBridge::focusSearchRequested, this, [this] {
-		if (auto *dw = qobject_cast<QDockWidget *>(parentWidget())) {
-			dw->show();
-			dw->raise();
-		}
-		search_->setFocus(Qt::ShortcutFocusReason);
-		search_->selectAll();
-	});
-
 	view_ = new AnchorTreeView(this);
 	model_ = new AnchorModel(this);
-	proxy_ = new QSortFilterProxyModel(this);
-	proxy_->setSourceModel(model_);
-	proxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);
-	proxy_->setRecursiveFilteringEnabled(true);
-	view_->setModel(proxy_);
+	view_->setModel(model_);
 	view_->setHeaderHidden(true);
 	view_->setUniformRowHeights(true);
 	view_->setSelectionMode(QAbstractItemView::ExtendedSelection);
 	view_->setIndentation(16);
 	view_->setIconSize(QSize(16, 16));
-	view_->setEditTriggers(QAbstractItemView::EditKeyPressed);
+	view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	view_->setContextMenuPolicy(Qt::CustomContextMenu);
 	view_->setDragDropMode(QAbstractItemView::InternalMove);
 	view_->setDefaultDropAction(Qt::MoveAction);
@@ -462,12 +435,29 @@ TreeDock::TreeDock()
 
 	auto *btnRow = new QHBoxLayout();
 	btnRow->setContentsMargins(4, 0, 4, 4);
+	btnAddScene_ = new QToolButton(this);
+	btnAddScene_->setToolTip(obsLabel("AddScene", "Add Scene"));
+	btnRow->addWidget(btnAddScene_);
+	connect(btnAddScene_, &QToolButton::clicked, this, [this] { addSceneAt(view_->currentIndex()); });
 	btnAddFolder_ = new QToolButton(this);
 	btnAddFolder_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.AddFolder")));
 	btnRemove_ = new QToolButton(this);
 	btnRemove_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.Menu.RemoveFolder")));
 	btnRow->addWidget(btnAddFolder_);
 	btnRow->addWidget(btnRemove_);
+	btnFilters_ = new QToolButton(this);
+	btnFilters_->setToolTip(obsLabel("Filters", "Filters"));
+	btnFilters_->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+	btnRow->addWidget(btnFilters_);
+	connect(btnFilters_, &QToolButton::clicked, this, [this] {
+		const auto *bridge = ObsBridge::get();
+		if (!bridge->sceneOperationsReady() || btnLayoutLock_->isChecked())
+			return;
+		const auto index = view_->currentIndex();
+		const auto scene = SceneActions::getScene(index.data(RoleUuid).toString());
+		if (scene)
+			obs_frontend_open_source_filters(obs_scene_get_source(scene));
+	});
 	btnUp_ = new QToolButton(this);
 	btnUp_->setArrowType(Qt::UpArrow);
 	btnUp_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.MoveUp")));
@@ -513,7 +503,6 @@ TreeDock::TreeDock()
 		bridge->applyTreeOp(obs_module_text("SceneAnchor.Reset"), [&] {
 			return bridge->store.resetToLive(live);
 		});
-		search_->clear();
 	});
 	btnLayoutLock_ = new QToolButton(this);
 	btnLayoutLock_->setCheckable(true);
@@ -528,19 +517,12 @@ TreeDock::TreeDock()
 
 	auto *b = ObsBridge::get();
 	connect(b, &ObsBridge::needsRebuild, this, &TreeDock::rebuild, Qt::QueuedConnection);
+	connect(b, &ObsBridge::sceneCollectionInvalidated, this, [this] { sceneTools_.clearClipboard(); });
 	connect(b, &ObsBridge::sceneStateChanged, this, &TreeDock::onSceneStateChanged);
 	connect(view_, &QTreeView::customContextMenuRequested, this, &TreeDock::onContextMenu);
-
-	connect(search_, &QLineEdit::textChanged, this, [this](const QString &t) {
-		proxy_->setFilterFixedString(t);
-		updateLayoutLock();
-		if (!t.isEmpty()) {
-			view_->expandAll();
-			view_->setDragDropMode(QAbstractItemView::NoDragDrop);
-		} else {
-			updateLayoutLock();
-			rebuild();
-		}
+	connect(view_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
+		if (!rebuilding_)
+			updateRemoveButton();
 	});
 
 	connect(model_, &QStandardItemModel::itemChanged, this, [this](QStandardItem *it) {
@@ -548,15 +530,6 @@ TreeDock::TreeDock()
 			return;
 		auto *bb = ObsBridge::get();
 		const int kind = it->data(RoleKind).toInt();
-		if (kind == RowPlan::Scene) {
-			const QString cv = it->data(RoleCanvas).toString();
-			const NodePath path = pathOfItem(it);
-			const QString alias = it->text().trimmed();
-			bb->applyTreeOp(obs_module_text("SceneAnchor.RenameAlias"), [&] {
-				return bb->store.setSceneAlias(cv, path, alias);
-			});
-			return;
-		}
 		if (kind == RowPlan::Folder) {
 			const QString cv = it->data(RoleCanvas).toString();
 			const NodePath p = pathOfItem(it);
@@ -577,7 +550,7 @@ TreeDock::TreeDock()
 	});
 
 	auto expandWrite = [this](const QModelIndex &pi, bool exp) {
-		if (rebuilding_ || !search_->text().isEmpty())
+		if (rebuilding_)
 			return;
 		QStandardItem *it = itemAtSourceIndex(pi);
 		if (!it)
@@ -611,7 +584,8 @@ TreeDock::TreeDock()
 
 	connect(btnAddFolder_, &QToolButton::clicked, this, [this] {
 		auto *bb = ObsBridge::get();
-		QString canvas = bb->liveCanvases().empty() ? QString() : bb->liveCanvases().front().uuid;
+		const auto live = bb->liveCanvases();
+		QString canvas = live.empty() ? QString() : live.front().uuid;
 		NodePath parent;
 		int index = INT_MAX;
 		if (view_->currentIndex().isValid()) {
@@ -633,19 +607,22 @@ TreeDock::TreeDock()
 		});
 	});
 
-	connect(btnRemove_, &QToolButton::clicked, this, [this] { removeFolders(); });
+	connect(btnRemove_, &QToolButton::clicked, this, &TreeDock::removeCurrent);
 	auto *removeShortcut = new QShortcut(QKeySequence(Qt::Key_Delete), view_);
 	removeShortcut->setContext(Qt::WidgetShortcut);
-	connect(removeShortcut, &QShortcut::activated, this, [this] { removeFolders(); });
+	connect(removeShortcut, &QShortcut::activated, this, &TreeDock::removeCurrent);
+	auto *renameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), view_);
+	renameShortcut->setContext(Qt::WidgetShortcut);
+	connect(renameShortcut, &QShortcut::activated, this, &TreeDock::renameCurrent);
 
-	auto *versionLabel = new QLabel(QString("SunjooAn · %1 · OBS 33.0.0").arg(PLUGIN_VERSION), this);
-	if (layout()) layout()->addWidget(versionLabel);
+	auto *versionLabel = new QLabel(QStringLiteral("SunjooAn / v%1").arg(QString::fromUtf8(PLUGIN_VERSION)), this);
+	lay->addWidget(versionLabel);
 	obs_log(LOG_INFO, "dock constructed");
 }
 
-QStandardItem *TreeDock::itemAtSourceIndex(const QModelIndex &proxyIdx) const
+QStandardItem *TreeDock::itemAtSourceIndex(const QModelIndex &index) const
 {
-	return model_->itemFromIndex(proxy_->mapToSource(proxyIdx));
+	return model_->itemFromIndex(index);
 }
 
 NodePath TreeDock::pathOfItem(const QStandardItem *it) const
@@ -661,13 +638,14 @@ QModelIndex TreeDock::findFolderIndex(const QString &canvas, const NodePath &pat
 	for (QStandardItem *it : model_->findItems(QStringLiteral("*"), Qt::MatchWildcard | Qt::MatchRecursive))
 		if (it->data(RoleKind).toInt() == RowPlan::Folder && it->data(RoleCanvas).toString() == canvas &&
 		    pathOfItem(it) == path)
-			return proxy_->mapFromSource(model_->indexFromItem(it));
+			return model_->indexFromItem(it);
 	return {};
 }
 
 void TreeDock::rebuild()
 {
-	if (rebuilding_)
+	auto *b = ObsBridge::get();
+	if (rebuilding_ || !b || !b->sceneOperationsReady())
 		return;
 	rebuilding_ = true;
 
@@ -676,8 +654,8 @@ void TreeDock::rebuild()
 	const QIcon folderIcon = anchorFolderIcon(darkIcons);
 	const QIcon sceneIcon = anchorSceneIcon(darkIcons);
 	const bool icons = ObsBridge::get()->option(kOptIcons.key, kOptIcons.def);
+	btnAddScene_->setIcon(anchorIcon(darkIcons ? "icons/plus_dark.svg" : "icons/plus_light.svg"));
 	btnAddFolder_->setIcon(folderIcon);
-	btnRemove_->setIcon(anchorRemoveFolderIcon(darkIcons));
 
 	QString selUuid, selFolderCanvas, selFolderName;
 	NodePath selFolderPath;
@@ -708,7 +686,6 @@ void TreeDock::rebuild()
 		}
 	}
 
-	auto *b = ObsBridge::get();
 	const auto live = b->liveCanvases();
 	if (b->store.placeMissingScenesAtRoot(live))
 		b->markDirty();
@@ -735,7 +712,7 @@ void TreeDock::rebuild()
 		if (r.kind == RowPlan::Folder)
 			f |= Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled | Qt::ItemIsEditable;
 		else if (r.kind == RowPlan::Scene)
-			f |= Qt::ItemIsDragEnabled | Qt::ItemIsEditable;
+			f |= Qt::ItemIsDragEnabled;
 		else
 			f = Qt::ItemIsEnabled | Qt::ItemIsDropEnabled;
 		item->setFlags(f);
@@ -767,10 +744,7 @@ void TreeDock::rebuild()
 	for (const auto &[it, exp] : expandStates)
 		it->setData(it->rowCount() > 0, RoleHasKids);
 	for (const auto &[it, exp] : expandStates)
-		view_->setExpanded(proxy_->mapFromSource(model_->indexFromItem(it)), exp);
-
-	if (!search_->text().isEmpty())
-		view_->expandAll();
+		view_->setExpanded(model_->indexFromItem(it), exp);
 
 	const QString target = (!selUuid.isEmpty() || selIsFolder) ? selUuid : b->currentSceneUuid();
 	if (!target.isEmpty() || selIsFolder) {
@@ -783,7 +757,7 @@ void TreeDock::rebuild()
 						 it->data(RoleCanvas).toString() == selFolderCanvas &&
 						 pathOfItem(it) == selFolderPath && it->text() == selFolderName;
 			if (sceneMatch || folderMatch) {
-				view_->setCurrentIndex(proxy_->mapFromSource(model_->indexFromItem(it)));
+				view_->setCurrentIndex(model_->indexFromItem(it));
 				break;
 			}
 		}
@@ -807,7 +781,7 @@ void TreeDock::rebuild()
 				std::find(selectedFolders.begin(), selectedFolders.end(),
 					std::make_tuple(item->data(RoleCanvas).toString(), pathOfItem(item), item->text())) != selectedFolders.end();
 			if (sceneSelected || folderSelected)
-				view_->selectionModel()->select(proxy_->mapFromSource(model_->indexFromItem(item)),
+				view_->selectionModel()->select(model_->indexFromItem(item),
 					QItemSelectionModel::Select | QItemSelectionModel::Rows);
 		}
 	}
@@ -817,9 +791,11 @@ void TreeDock::rebuild()
 
 void TreeDock::onSceneStateChanged()
 {
+	auto *b = ObsBridge::get();
+	if (!b || !b->sceneOperationsReady())
+		return;
 	const bool wasRebuilding = rebuilding_;
 	rebuilding_ = true;
-	auto *b = ObsBridge::get();
 	const QString prog = b->currentSceneUuid();
 	const QString prev = b->currentPreviewUuid();
 	const QString active = prev.isEmpty() ? prog : prev;
@@ -851,7 +827,7 @@ void TreeDock::onSceneStateChanged()
 		it->setFont(f);
 		if (u == active && activeSceneUuid_ != active &&
 		    view_->selectionModel()->selectedRows().size() <= 1) {
-			const QModelIndex index = proxy_->mapFromSource(model_->indexFromItem(it));
+			const QModelIndex index = model_->indexFromItem(it);
 			if (index.isValid()) {
 				const QSignalBlocker blocker(view_->selectionModel());
 				view_->selectionModel()->setCurrentIndex(
@@ -861,12 +837,88 @@ void TreeDock::onSceneStateChanged()
 	}
 	activeSceneUuid_ = active;
 	rebuilding_ = wasRebuilding;
+	if (!rebuilding_)
+		updateRemoveButton();
 	view_->viewport()->update();
+}
+
+void TreeDock::addSceneAt(const QModelIndex &index, bool duplicate)
+{
+	auto *bridge = ObsBridge::get();
+	if (!bridge->sceneOperationsReady() || btnLayoutLock_->isChecked())
+		return;
+	const auto *item = itemAtSourceIndex(index);
+	QString canvas;
+	QString sourceUuid;
+	NodePath parent;
+	int row = INT_MAX;
+	if (item) {
+		canvas = item->data(RoleCanvas).toString();
+		parent = pathOfItem(item);
+		if (item->data(RoleKind).toInt() == RowPlan::Scene) {
+			sourceUuid = item->data(RoleUuid).toString();
+			if (!parent.empty()) {
+				row = parent.back() + 1;
+				parent.pop_back();
+			}
+		}
+	}
+	const QString snapshot = bridge->store.toJson();
+	const quint64 generation = bridge->collectionGeneration();
+	const QString created = duplicate ? SceneActions::duplicate(this, sourceUuid) : SceneActions::add(this);
+	if (created.isEmpty() || canvas.isEmpty() || !bridge->sceneOperationsReady() ||
+	    generation != bridge->collectionGeneration() || snapshot != bridge->store.toJson())
+		return;
+	bridge->applyTreeOp(obs_module_text("SceneAnchor.Undo.Move"), [&] {
+		return bridge->store.placeScene(canvas, created, parent, row);
+	});
+}
+
+void TreeDock::renameCurrent()
+{
+	if (btnLayoutLock_->isChecked() || !ObsBridge::get()->sceneOperationsReady())
+		return;
+	const auto index = view_->currentIndex();
+	if (!index.isValid() || !view_->selectionModel()->isSelected(index) ||
+	    view_->selectionModel()->selectedRows().size() != 1)
+		return;
+	if (index.data(RoleKind).toInt() == RowPlan::Scene)
+		SceneActions::rename(this, index.data(RoleUuid).toString());
+	else if (index.data(RoleKind).toInt() == RowPlan::Folder)
+		view_->edit(index);
+}
+
+void TreeDock::removeCurrent()
+{
+	if (btnLayoutLock_->isChecked() || !ObsBridge::get()->sceneOperationsReady())
+		return;
+	const auto rows = view_->selectionModel()->selectedRows();
+	if (rows.size() == 1 && rows.front().data(RoleKind).toInt() == RowPlan::Scene)
+		SceneActions::remove(this, rows.front().data(RoleUuid).toString());
+	else
+		removeFolders();
+}
+
+void TreeDock::moveRow(const QString &canvas, const NodePath &path, int command)
+{
+	if (path.empty())
+		return;
+	auto *bridge = ObsBridge::get();
+	bridge->applyTreeOp(obs_module_text("SceneAnchor.Undo.Move"), [&] {
+		if (command == -1 || command == 1)
+			return bridge->store.moveSiblingNodes(canvas, {path}, command);
+		const NodePath parent(path.begin(), path.end() - 1);
+		const auto *node = bridge->store.nodeAt(canvas, parent);
+		if (!node || (command < 0 && path.back() == 0) ||
+		    (command > 0 && path.back() + 1 == static_cast<int>(node->children.size())))
+			return false;
+		return bridge->store.moveNodes(canvas, {path}, parent, command < 0 ? 0 : INT_MAX);
+	});
 }
 
 void TreeDock::moveSelection(int direction)
 {
-	if (btnLayoutLock_->isChecked() || !search_->text().isEmpty())
+	if (btnLayoutLock_->isChecked())
 		return;
 	QString canvas;
 	std::vector<NodePath> paths;
@@ -881,10 +933,8 @@ void TreeDock::moveSelection(int direction)
 		paths.push_back(pathOfItem(item));
 	}
 	auto *bridge = ObsBridge::get();
-	bool moved = false;
-	bridge->applyTreeOp(obs_module_text("SceneAnchor.Undo.Move"), [&] {
-		moved = bridge->store.moveSiblingNodes(canvas, paths, direction);
-		return moved;
+	const bool moved = bridge->applyTreeOp(obs_module_text("SceneAnchor.Undo.Move"), [&] {
+		return bridge->store.moveSiblingNodes(canvas, paths, direction);
 	});
 	if (moved) {
 		rebuild();
@@ -894,7 +944,7 @@ void TreeDock::moveSelection(int direction)
 			path.back() += direction;
 			for (auto *item : model_->findItems(QStringLiteral("*"), Qt::MatchWildcard | Qt::MatchRecursive))
 				if (item->data(RoleCanvas).toString() == canvas && pathOfItem(item) == path) {
-					const auto index = proxy_->mapFromSource(model_->indexFromItem(item));
+					const auto index = model_->indexFromItem(item);
 					view_->selectionModel()->setCurrentIndex(index,
 						QItemSelectionModel::Select | QItemSelectionModel::Rows);
 				}
@@ -917,11 +967,10 @@ void TreeDock::findProgramScene()
 		return;
 	// Never change currentIndex: that signal is connected to scene switching.
 	const QSignalBlocker blocker(view_->selectionModel());
-	search_->clear();
 	for (auto *item : model_->findItems(QStringLiteral("*"), Qt::MatchWildcard | Qt::MatchRecursive)) {
 		if (item->data(RoleKind).toInt() != RowPlan::Scene || item->data(RoleUuid).toString() != program)
 			continue;
-		const auto index = proxy_->mapFromSource(model_->indexFromItem(item));
+		const auto index = model_->indexFromItem(item);
 		for (auto parent = index.parent(); parent.isValid(); parent = parent.parent())
 			view_->setExpanded(parent, true);
 		view_->scrollTo(index, QAbstractItemView::PositionAtCenter);
@@ -1016,13 +1065,9 @@ void TreeDock::restoreLayout()
 		QMessageBox::warning(this, title, QString::fromUtf8(obs_module_text("SceneAnchor.BackupChanged")));
 		return;
 	}
-	bool restored = false;
 	bridge->applyTreeOp(obs_module_text("SceneAnchor.RestoreLayout"), [&] {
-		restored = bridge->store.restoreLayout(layout, bridge->liveCanvases());
-		return restored;
+		return bridge->store.restoreLayout(layout, bridge->liveCanvases());
 	});
-	if (restored)
-		search_->clear();
 }
 
 void TreeDock::removeFolders(const QModelIndex &contextIndex)
@@ -1084,14 +1129,28 @@ void TreeDock::updateLayoutLock()
 						      : obs_module_text("SceneAnchor.LayoutUnlocked")));
 	btnLayoutLock_->setToolTip(btnLayoutLock_->text());
 	btnAddFolder_->setEnabled(!locked);
-	btnRemove_->setEnabled(!locked);
-	btnUp_->setEnabled(!locked && search_->text().isEmpty());
-	btnDown_->setEnabled(!locked && search_->text().isEmpty());
+	updateRemoveButton();
+	btnAddScene_->setEnabled(!locked);
+	btnFilters_->setEnabled(!locked);
+	btnUp_->setEnabled(!locked);
+	btnDown_->setEnabled(!locked);
 	btnReset_->setEnabled(!locked);
 	btnRestore_->setEnabled(!locked);
-	view_->setEditTriggers(locked ? QAbstractItemView::NoEditTriggers : QAbstractItemView::EditKeyPressed);
-	view_->setDragDropMode(locked || !search_->text().isEmpty() ? QAbstractItemView::NoDragDrop
-								 : QAbstractItemView::InternalMove);
+	view_->setDragDropMode(locked ? QAbstractItemView::NoDragDrop : QAbstractItemView::InternalMove);
+}
+
+void TreeDock::updateRemoveButton()
+{
+	const auto rows = view_->selectionModel()->selectedRows();
+	const bool singleScene = rows.size() == 1 && rows.front().data(RoleKind).toInt() == RowPlan::Scene;
+	const bool hasFolder = std::any_of(rows.begin(), rows.end(), [](const QModelIndex &index) {
+		return index.data(RoleKind).toInt() == RowPlan::Folder;
+	});
+	const bool dark = view_->palette().color(QPalette::Base).lightness() < 128;
+	btnRemove_->setIcon(singleScene ? style()->standardIcon(QStyle::SP_TrashIcon) : anchorRemoveFolderIcon(dark));
+	btnRemove_->setToolTip(singleScene ? obsLabel("Remove", "Remove")
+		: QString::fromUtf8(obs_module_text("SceneAnchor.Menu.RemoveFolder")));
+	btnRemove_->setEnabled(!btnLayoutLock_->isChecked() && (singleScene || hasFolder));
 }
 
 void TreeDock::updateHintCap()
@@ -1110,19 +1169,28 @@ void TreeDock::resizeEvent(QResizeEvent *e)
 
 void TreeDock::onContextMenu(const QPoint &pos)
 {
-	if (btnLayoutLock_->isChecked())
-		return;
 	auto *b = ObsBridge::get();
+	if (!b || !b->sceneOperationsReady())
+		return;
+	const bool locked = btnLayoutLock_->isChecked();
 	QMenu menu(this);
 	connect(b, &ObsBridge::needsRebuild, &menu, &QMenu::close);
+	connect(b, &ObsBridge::sceneCollectionInvalidated, &menu, &QMenu::close);
 	const QModelIndex pi = view_->indexAt(pos);
 	QStandardItem *it = pi.isValid() ? itemAtSourceIndex(pi) : nullptr;
 	const int kind = it ? it->data(RoleKind).toInt() : -1;
+	if (locked && kind != RowPlan::Scene)
+		return;
+	auto *add = menu.addAction(obsLabel("AddScene", "Add Scene") + QStringLiteral("..."));
+	add->setEnabled(!locked);
+	const QPersistentModelIndex context(pi);
+	connect(add, &QAction::triggered, this, [this, context] { addSceneAt(context); });
+	menu.addSeparator();
 
 	auto addColorMenu = [&](QStandardItem *target) {
 		QMenu *cm = menu.addMenu(QString::fromUtf8(obs_module_text("SceneAnchor.Menu.Color")));
 		std::vector<std::pair<QString, NodePath>> targets;
-		const auto targetIndex = proxy_->mapFromSource(model_->indexFromItem(target));
+		const auto targetIndex = model_->indexFromItem(target);
 		const auto indexes = view_->selectionModel()->isSelected(targetIndex)
 			? view_->selectionModel()->selectedRows() : QModelIndexList{targetIndex};
 		for (const auto &index : indexes) {
@@ -1171,25 +1239,50 @@ void TreeDock::onContextMenu(const QPoint &pos)
 		const QString uuid = it->data(RoleUuid).toString();
 		const QString cv = it->data(RoleCanvas).toString();
 		const QString label = it->text();
+		auto *duplicate = menu.addAction(obsLabel("Duplicate", "Duplicate"));
+		duplicate->setEnabled(!locked);
+		connect(duplicate, &QAction::triggered, this, [this, context] {
+			if (context.isValid())
+				addSceneAt(context, true);
+		});
+		sceneTools_.addFilterClipboardActions(menu, uuid, locked);
+		menu.addSeparator();
+		auto *renameScene = menu.addAction(obsLabel("Rename", "Rename"));
+		renameScene->setShortcut(QKeySequence(Qt::Key_F2));
+		renameScene->setShortcutContext(Qt::WidgetShortcut);
+		renameScene->setShortcutVisibleInContextMenu(true);
+		renameScene->setEnabled(!locked);
+		connect(renameScene, &QAction::triggered, this, [this, uuid] { SceneActions::rename(this, uuid); });
+		auto *removeScene = menu.addAction(obsLabel("Remove", "Remove"));
+		removeScene->setShortcut(QKeySequence(Qt::Key_Delete));
+		removeScene->setShortcutContext(Qt::WidgetShortcut);
+		removeScene->setShortcutVisibleInContextMenu(true);
+		removeScene->setEnabled(!locked);
+		connect(removeScene, &QAction::triggered, this, [this, uuid] { SceneActions::remove(this, uuid); });
+		menu.addSeparator();
+		auto *order = menu.addMenu(obsLabel("Basic.MainMenu.Edit.Order", "Order"));
+		const NodePath path = pathOfItem(it);
+		const QString snapshot = b->store.toJson();
+		order->setEnabled(!locked && !path.empty());
+		const auto addOrder = [&](const char *key, const char *name, int command) {
+			auto *action = order->addAction(obsLabel(key, name));
+			connect(action, &QAction::triggered, this, [this, b, cv, path, context, snapshot, command] {
+				if (context.isValid() && snapshot == b->store.toJson())
+					moveRow(cv, path, command);
+			});
+		};
+		addOrder("Basic.MainMenu.Edit.Order.MoveUp", "Move Up", -1);
+		addOrder("Basic.MainMenu.Edit.Order.MoveDown", "Move Down", 1);
+		order->addSeparator();
+		addOrder("Basic.MainMenu.Edit.Order.MoveToTop", "Move to Top", -2);
+		addOrder("Basic.MainMenu.Edit.Order.MoveToBottom", "Move to Bottom", 2);
+		menu.addSeparator();
+		sceneTools_.addMenuActions(menu, uuid, locked);
+		menu.addSeparator();
 		QAction *copy = menu.addAction(QString::fromUtf8(obs_module_text("SceneAnchor.CopyName")));
 		connect(copy, &QAction::triggered, this, [label] { QApplication::clipboard()->setText(label); });
-		QAction *rename = menu.addAction(QString::fromUtf8(obs_module_text("SceneAnchor.RenameAlias")));
-		connect(rename, &QAction::triggered, this, [this, b, uuid, cv, label] {
-			const QString before = b->store.toJson();
-			bool ok = false;
-			const QString alias = QInputDialog::getText(this,
-				QString::fromUtf8(obs_module_text("SceneAnchor.RenameAlias")),
-				QString::fromUtf8(obs_module_text("SceneAnchor.AliasPrompt")),
-				QLineEdit::Normal, label, &ok);
-			if (!ok || before != b->store.toJson())
-				return;
-			const auto path = b->store.findScene(cv, uuid);
-			if (path)
-				b->applyTreeOp(obs_module_text("SceneAnchor.RenameAlias"), [&] {
-					return b->store.setSceneAlias(cv, *path, alias);
-				});
-		});
-		addColorMenu(it);
+		if (!locked)
+			addColorMenu(it);
 	} else if (kind == RowPlan::Folder) {
 		const QString cv = it->data(RoleCanvas).toString();
 		const NodePath p = pathOfItem(it);

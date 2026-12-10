@@ -165,6 +165,44 @@ bool TreeStore::resetToLive(const std::vector<LiveCanvas> &live)
 	return true;
 }
 
+bool TreeStore::syncSiblingSceneOrder(const LiveCanvas &live)
+{
+	auto root = roots_.find(live.uuid);
+	if (foreign_ || root == roots_.end())
+		return false;
+	std::map<QString, size_t> rank;
+	for (size_t i = 0; i < live.scenes.size(); ++i)
+		rank.emplace(live.scenes[i].uuid, i);
+
+	bool changed = false;
+	std::vector<TreeNode *> pending{&root->second};
+	while (!pending.empty()) {
+		auto &children = pending.back()->children;
+		pending.pop_back();
+		std::vector<size_t> positions;
+		for (size_t i = 0; i < children.size(); ++i) {
+			if (children[i]->type == TreeNode::Folder)
+				pending.push_back(children[i].get());
+			else if (rank.count(children[i]->uuid))
+				positions.push_back(i);
+		}
+		const auto before = positions;
+		std::stable_sort(positions.begin(), positions.end(), [&](size_t a, size_t b) {
+			return rank.at(children[a]->uuid) < rank.at(children[b]->uuid);
+		});
+		if (positions == before)
+			continue;
+		std::vector<std::unique_ptr<TreeNode>> ordered;
+		ordered.reserve(positions.size());
+		for (size_t index : positions)
+			ordered.push_back(std::move(children[index]));
+		for (size_t i = 0; i < before.size(); ++i)
+			children[before[i]] = std::move(ordered[i]);
+		changed = true;
+	}
+	return changed;
+}
+
 bool TreeStore::moveSiblingNodes(const QString &canvas, std::vector<NodePath> sources, int direction)
 {
 	if (foreign_ || sources.empty() || (direction != -1 && direction != 1))

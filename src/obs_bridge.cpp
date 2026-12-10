@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "obs_bridge.h"
-#include "tree_dock.h"
+#include <QListWidget>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
+#include <QSet>
 #include <vector>
 #include <obs-module.h>
 #include <obs.h>
@@ -30,22 +33,47 @@ int countNodes(const QString &json)
 {
 	return json.count(QLatin1String("\"t\":"));
 }
+
+QStringList nativeOrder(const std::vector<LiveCanvas> &live)
+{
+	QStringList order;
+	for (const auto &canvas : live)
+		for (const auto &scene : canvas.scenes)
+			order.push_back(scene.uuid);
+	return order;
+}
+
+QStringList projectedOrder(const TreeStore &store, const std::vector<LiveCanvas> &live)
+{
+	QStringList order;
+	for (const auto &row : planProjection(store, live))
+		if (row.kind == RowPlan::Scene)
+			order.push_back(row.uuid);
+	return order;
+}
+
+QListWidget *nativeScenesWidget()
+{
+	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
+	return main ? main->findChild<QListWidget *>(QStringLiteral("scenes")) : nullptr;
+}
 } // namespace
 
 ObsBridge::ObsBridge()
 {
 	saveTimer_.setSingleShot(true);
 	saveTimer_.setInterval(2000);
-	connect(&saveTimer_, &QTimer::timeout, [] { obs_frontend_save(); });
+	connect(&saveTimer_, &QTimer::timeout, this, [this] {
+		if (scenesReady_)
+			obs_frontend_save();
+	});
 	obs_frontend_add_event_callback(&ObsBridge::frontendEvent, this);
 	obs_frontend_add_save_callback(&ObsBridge::frontendSaveLoad, this);
 	signal_handler_connect(obs_get_signal_handler(), "source_rename", &ObsBridge::sourceRenamed, this);
-	registerHotkeys();
 }
 
 ObsBridge::~ObsBridge()
 {
-	unregisterHotkeys();
 	signal_handler_disconnect(obs_get_signal_handler(), "source_rename", &ObsBridge::sourceRenamed, this);
 	obs_frontend_remove_save_callback(&ObsBridge::frontendSaveLoad, this);
 	obs_frontend_remove_event_callback(&ObsBridge::frontendEvent, this);
@@ -53,7 +81,8 @@ ObsBridge::~ObsBridge()
 
 void ObsBridge::markDirty()
 {
-	saveTimer_.start();
+	if (scenesReady_)
+		saveTimer_.start();
 }
 
 void ObsBridge::frontendSaveLoad(obs_data_t *save_data, bool saving, void *ptr)
@@ -67,7 +96,6 @@ void ObsBridge::frontendSaveLoad(obs_data_t *save_data, bool saving, void *ptr)
 		b->store.stampSceneNames(uuidToName);
 
 		obs_data_set_string(save_data, "scene_anchor", b->store.toJson().toUtf8().constData());
-		b->saveHotkeys();
 	} else {
 		const char *json = obs_data_get_string(save_data, "scene_anchor");
 		if (json && *json)
@@ -87,17 +115,34 @@ void ObsBridge::frontendEvent(enum obs_frontend_event event, void *ptr)
 	auto *b = static_cast<ObsBridge *>(ptr);
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
-		b->loadHotkeys();
-		[[fallthrough]];
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+		b->scenesReady_ = true;
 		pruneToLive(b);
+		b->lastNativeOrder_.clear();
+		b->watchNativeSceneOrder();
+		b->syncNativeSceneOrder();
 		emit b->needsRebuild();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
+	case OBS_FRONTEND_EVENT_EXIT:
+		b->scenesReady_ = false;
+		++b->collectionGeneration_;
+		b->saveTimer_.stop();
+		emit b->sceneCollectionInvalidated();
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+		b->scenesReady_ = false;
+		++b->collectionGeneration_;
+		b->saveTimer_.stop();
+		emit b->sceneCollectionInvalidated();
 		b->store.clear();
-		emit b->needsRebuild();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_RENAMED:
+		++b->collectionGeneration_;
+		emit b->sceneCollectionInvalidated();
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+		b->syncNativeSceneOrder();
 		emit b->needsRebuild();
 		break;
 	case OBS_FRONTEND_EVENT_SCENE_CHANGED: {
@@ -115,6 +160,104 @@ void ObsBridge::frontendEvent(enum obs_frontend_event event, void *ptr)
 	default:
 		break;
 	}
+}
+
+void ObsBridge::watchNativeSceneOrder()
+{
+	auto *list = nativeScenesWidget();
+	if (!list || list->model() == nativeSceneModel_)
+		return;
+	if (nativeSceneModel_)
+		disconnect(nativeSceneModel_, nullptr, this, nullptr);
+	nativeSceneModel_ = list->model();
+	const auto scheduleSync = [this] {
+		if (writingNativeOrder_ || nativeOrderUpdateQueued_ || !scenesReady_)
+			return;
+		nativeOrderUpdateQueued_ = true;
+		const auto generation = collectionGeneration_;
+		QMetaObject::invokeMethod(this, [this, generation] {
+			nativeOrderUpdateQueued_ = false;
+			if (generation == collectionGeneration_)
+				syncNativeSceneOrder();
+		}, Qt::QueuedConnection);
+	};
+	connect(nativeSceneModel_.data(), &QAbstractItemModel::rowsMoved, this, scheduleSync);
+	connect(nativeSceneModel_.data(), &QAbstractItemModel::rowsInserted, this, scheduleSync);
+	connect(nativeSceneModel_.data(), &QAbstractItemModel::rowsRemoved, this, scheduleSync);
+}
+
+void ObsBridge::syncNativeSceneOrder()
+{
+	if (!scenesReady_ || writingNativeOrder_)
+		return;
+	const auto live = liveCanvases();
+	if (live.empty())
+		return;
+	const auto order = nativeOrder(live);
+	if (order == lastNativeOrder_)
+		return;
+	const bool initial = lastNativeOrder_.isEmpty();
+	const QSet<QString> now(order.begin(), order.end());
+	const QSet<QString> before(lastNativeOrder_.begin(), lastNativeOrder_.end());
+	QStringList priorSurvivors, currentSurvivors;
+	for (const auto &uuid : lastNativeOrder_)
+		if (now.contains(uuid))
+			priorSurvivors.push_back(uuid);
+	for (const auto &uuid : order)
+		if (before.contains(uuid))
+			currentSurvivors.push_back(uuid);
+	lastNativeOrder_ = order;
+	if ((initial || priorSurvivors != currentSurvivors) && store.syncSiblingSceneOrder(live.front())) {
+		markDirty();
+		emit needsRebuild();
+	}
+}
+
+bool ObsBridge::applyNativeSceneOrder(const std::vector<LiveCanvas> &live, const QStringList &order)
+{
+	const auto before = nativeOrder(live);
+	if (live.size() != 1 || before.size() != order.size())
+		return false;
+	if (before == order)
+		return true;
+	auto *list = nativeScenesWidget();
+	if (!list || list->model() != nativeSceneModel_ || list->count() != order.size() || list->isSortingEnabled())
+		return false;
+	std::map<QString, QListWidgetItem *> items;
+	for (int row = 0; row < list->count(); ++row) {
+		const auto &scene = live.front().scenes[row];
+		auto *item = list->item(row);
+		if (!item || item->text() != scene.name || !items.emplace(scene.uuid, item).second)
+			return false;
+	}
+	const QSet<QString> unique(order.begin(), order.end());
+	if (unique.size() != order.size())
+		return false;
+	for (const auto &uuid : order)
+		if (!items.count(uuid))
+			return false;
+
+	const QScopedValueRollback<bool> writing(writingNativeOrder_, true);
+	QSignalBlocker listSignalBlocker(list);
+	// Qt moves the existing scene items, retaining the current item and OBS references.
+	auto reorder = [&](const QStringList &requested) {
+		for (int row = 0; row < list->count(); ++row) {
+			const int from = list->row(items.at(requested[row]));
+			if (from != row && !list->model()->moveRows({}, from, 1, {}, row))
+				return false;
+		}
+		return true;
+	};
+	if (!reorder(order)) {
+		if (!reorder(before))
+			obs_log(LOG_WARNING, "Unable to restore OBS scene list order after a failed move");
+		lastNativeOrder_ = nativeOrder(liveCanvases());
+		return false;
+	}
+	lastNativeOrder_ = order;
+	listSignalBlocker.unblock();
+	QMetaObject::invokeMethod(list, "scenesReordered", Qt::DirectConnection);
+	return true;
 }
 
 void ObsBridge::sourceRenamed(void *ptr, calldata_t *cd)
@@ -196,6 +339,8 @@ bool ObsBridge::isMainCanvasScene(const QString &uuid) const
 
 void ObsBridge::switchToScene(const QString &uuid)
 {
+	if (!scenesReady_)
+		return;
 	if (!isMainCanvasScene(uuid)) {
 		obs_log(LOG_WARNING, "switchToScene: refused non-main-canvas scene %s", uuid.toUtf8().constData());
 		return;
@@ -208,75 +353,6 @@ void ObsBridge::switchToScene(const QString &uuid)
 	else
 		obs_frontend_set_current_scene(s);
 	obs_source_release(s);
-}
-
-
-static const char *kHotkeyFocusSearch = "SceneAnchor.FocusSearch";
-static const char *kHotkeyCfgKey = "FocusSearchHotkey";
-
-void ObsBridge::focusSearchHotkeyCb(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
-{
-	if (!pressed)
-		return;
-	auto *b = static_cast<ObsBridge *>(data);
-	QMetaObject::invokeMethod(b, [b] { emit b->focusSearchRequested(); }, Qt::QueuedConnection);
-}
-
-void ObsBridge::registerHotkeys()
-{
-	if (focusSearchHotkey_ != OBS_INVALID_HOTKEY_ID)
-		return;
-	focusSearchHotkey_ = obs_hotkey_register_frontend(
-		kHotkeyFocusSearch, obs_module_text("SceneAnchor.Hotkey.FocusSearch"), focusSearchHotkeyCb, this);
-}
-
-void ObsBridge::unregisterHotkeys()
-{
-	if (focusSearchHotkey_ == OBS_INVALID_HOTKEY_ID)
-		return;
-	obs_hotkey_unregister(focusSearchHotkey_);
-	focusSearchHotkey_ = OBS_INVALID_HOTKEY_ID;
-}
-
-void ObsBridge::saveHotkeys() const
-{
-	if (focusSearchHotkey_ == OBS_INVALID_HOTKEY_ID)
-		return;
-	config_t *c = obs_frontend_get_user_config();
-	if (!c)
-		return;
-
-	obs_data_array_t *arr = obs_hotkey_save(focusSearchHotkey_);
-	if (!arr)
-		return;
-
-	obs_data_t *wrap = obs_data_create();
-	obs_data_set_array(wrap, "bindings", arr);
-	config_set_string(c, "SceneAnchor", kHotkeyCfgKey, obs_data_get_json(wrap));
-	config_save(c);
-	obs_data_release(wrap);
-	obs_data_array_release(arr);
-}
-
-void ObsBridge::loadHotkeys()
-{
-	if (focusSearchHotkey_ == OBS_INVALID_HOTKEY_ID)
-		return;
-	config_t *c = obs_frontend_get_user_config();
-	if (!c)
-		return;
-	const char *json = config_get_string(c, "SceneAnchor", kHotkeyCfgKey);
-	if (!json || !*json)
-		return;
-	obs_data_t *wrap = obs_data_create_from_json(json);
-	if (!wrap)
-		return;
-	obs_data_array_t *arr = obs_data_get_array(wrap, "bindings");
-	if (arr) {
-		obs_hotkey_load(focusSearchHotkey_, arr);
-		obs_data_array_release(arr);
-	}
-	obs_data_release(wrap);
 }
 
 
@@ -301,34 +377,53 @@ void ObsBridge::setOption(const char *key, bool v)
 void ObsBridge::treeRestore(const char *data)
 {
 	auto *b = get();
-	if (!b)
+	if (!b || !b->sceneOperationsReady())
 		return;
 	const QString json = QString::fromUtf8(data);
-	b->store.fromJson(json);
+	TreeStore restored;
+	if (!restored.fromJson(json))
+		return;
+	const auto live = b->liveCanvases();
+	const auto order = projectedOrder(restored, live);
+	if (order != projectedOrder(b->store, live) && !b->applyNativeSceneOrder(live, order))
+		return;
+	b->store = std::move(restored);
 	obs_log(LOG_INFO, "treeRestore: tree now has %d node(s)", countNodes(json));
 	b->markDirty();
 	emit b->needsRebuild();
 }
 
-void ObsBridge::applyTreeOp(const char *undoName, const std::function<bool()> &op)
+bool ObsBridge::applyTreeOp(const char *undoName, const std::function<bool()> &op)
 {
-	if (option("LayoutLocked", false))
-		return;
+	if (!scenesReady_ || option("LayoutLocked", false))
+		return false;
 	const QString before = store.toJson();
 	if (!op())
-		return;
+		return false;
 	const QString after = store.toJson();
 	if (before == after)
-		return;
+		return false;
+	const auto live = liveCanvases();
+	TreeStore previous;
+	previous.fromJson(before);
+	const auto order = projectedOrder(store, live);
+	if (order != projectedOrder(previous, live) && !applyNativeSceneOrder(live, order)) {
+		store = std::move(previous);
+		emit needsRebuild();
+		return false;
+	}
 	obs_frontend_add_undo_redo_action(undoName, &ObsBridge::treeRestore, &ObsBridge::treeRestore,
 					  before.toUtf8().constData(), after.toUtf8().constData(), false);
 	obs_log(LOG_INFO, "applyTreeOp[%s]: %d -> %d node(s)", undoName, countNodes(before), countNodes(after));
 	markDirty();
 	emit needsRebuild();
+	return true;
 }
 
 void ObsBridge::silentTreeOp(const std::function<void()> &op)
 {
+	if (!scenesReady_)
+		return;
 	op();
 	markDirty();
 }

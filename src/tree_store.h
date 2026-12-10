@@ -39,6 +39,7 @@ public:
 	bool renameFolder(const QString &canvas, const NodePath &path, const QString &name);
 	bool setSceneAlias(const QString &canvas, const NodePath &path, const QString &alias);
 	bool moveSiblingNodes(const QString &canvas, std::vector<NodePath> sources, int direction);
+	bool syncSiblingSceneOrder(const LiveCanvas &live);
 	bool resetToLive(const std::vector<LiveCanvas> &live);
 	bool dissolveFolder(const QString &canvas, const NodePath &path);
 	bool removeNode(const QString &canvas, const NodePath &path);

@@ -3,13 +3,12 @@
 
 #pragma once
 #include "projection.h"
+#include "scene_tools.h"
 #include <QStandardItemModel>
 #include <QTreeView>
 #include <QWidget>
 
 class QLabel;
-class QLineEdit;
-class QSortFilterProxyModel;
 class QHBoxLayout;
 class QToolButton;
 class QMimeData;
@@ -51,23 +50,29 @@ private slots:
 	void onContextMenu(const QPoint &pos);
 
 private:
-	QStandardItem *itemAtSourceIndex(const QModelIndex &proxyIdx) const; // proxy → source item
+	QStandardItem *itemAtSourceIndex(const QModelIndex &index) const;
 	NodePath pathOfItem(const QStandardItem *it) const;
 	void resizeEvent(QResizeEvent *e) override;
 	void updateHintCap();
 	void updateLayoutLock();
+	void updateRemoveButton();
 	void moveSelection(int direction);
+	void moveRow(const QString &canvas, const NodePath &path, int command);
+	void addSceneAt(const QModelIndex &index, bool duplicate = false);
+	void removeCurrent();
+	void renameCurrent();
 	void removeFolders(const QModelIndex &contextIndex = QModelIndex());
 	void findProgramScene();
 	void backupLayout();
 	void restoreLayout();
 	bool hintWanted_ = false;
 	QModelIndex findFolderIndex(const QString &canvas, const NodePath &path) const;
-	QLineEdit *search_ = nullptr;
+	SceneTools sceneTools_;
 	QLabel *hint_ = nullptr;
 	QTreeView *view_ = nullptr;
 	AnchorModel *model_ = nullptr;
-	QSortFilterProxyModel *proxy_ = nullptr;
+	QToolButton *btnAddScene_ = nullptr;
+	QToolButton *btnFilters_ = nullptr;
 	QToolButton *btnAddFolder_ = nullptr, *btnRemove_ = nullptr;
 	QToolButton *btnLayoutLock_ = nullptr;
 	QToolButton *btnUp_ = nullptr, *btnDown_ = nullptr, *btnReset_ = nullptr;

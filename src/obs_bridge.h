@@ -6,11 +6,11 @@
 #include "tree_store.h"
 #include <QObject>
 #include <QTimer>
+#include <QPointer>
 #include <functional>
 #include <obs-frontend-api.h>
-#include <obs-hotkey.h>
 
-class TreeDock;
+class QAbstractItemModel;
 
 class ObsBridge : public QObject {
 	Q_OBJECT
@@ -20,17 +20,18 @@ public:
 	static void destroy();
 
 	TreeStore store;
-	TreeDock *dock = nullptr;
 
 	std::vector<LiveCanvas> liveCanvases() const;
 	QString currentSceneUuid() const;   // program
 	QString currentPreviewUuid() const;
 
-	void applyTreeOp(const char *undoName, const std::function<bool()> &op);
+	bool applyTreeOp(const char *undoName, const std::function<bool()> &op);
 	void silentTreeOp(const std::function<void()> &op);
 
 	void switchToScene(const QString &uuid);
 	void markDirty();
+	bool sceneOperationsReady() const { return scenesReady_; }
+	quint64 collectionGeneration() const { return collectionGeneration_; }
 
 	bool option(const char *key, bool def) const;
 	void setOption(const char *key, bool v);
@@ -38,7 +39,7 @@ public:
 signals:
 	void needsRebuild();
 	void sceneStateChanged();
-	void focusSearchRequested();
+	void sceneCollectionInvalidated();
 private:
 	ObsBridge();
 	~ObsBridge() override;
@@ -47,11 +48,14 @@ private:
 	static void sourceRenamed(void *ptr, calldata_t *cd);
 	static void treeRestore(const char *data);
 	bool isMainCanvasScene(const QString &uuid) const;
-	void registerHotkeys();
-	void unregisterHotkeys();
-	void saveHotkeys() const;
-	void loadHotkeys();
-	static void focusSearchHotkeyCb(void *data, obs_hotkey_id id, obs_hotkey_t *key, bool pressed);
-	obs_hotkey_id focusSearchHotkey_ = OBS_INVALID_HOTKEY_ID;
+	void watchNativeSceneOrder();
+	void syncNativeSceneOrder();
+	bool applyNativeSceneOrder(const std::vector<LiveCanvas> &live, const QStringList &order);
+	bool scenesReady_ = false;
+	quint64 collectionGeneration_ = 0;
 	QTimer saveTimer_;
+	QPointer<QAbstractItemModel> nativeSceneModel_;
+	QStringList lastNativeOrder_;
+	bool writingNativeOrder_ = false;
+	bool nativeOrderUpdateQueued_ = false;
 };

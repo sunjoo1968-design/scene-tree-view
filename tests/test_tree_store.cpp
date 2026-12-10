@@ -599,10 +599,12 @@ static void test_scene_alias()
 	const std::vector<LiveCanvas> live{{"cv1", "Main", {{"new", "OBS original"}}}};
 	restored.resolveAndPrune(live);
 	CHECK(N(restored.nodeAt("cv1", {0})).uuid == QStringLiteral("new"));
-	CHECK(R(planProjection(restored, live), 0).name == QStringLiteral("Display title"));
+	CHECK(R(planProjection(restored, live), 0).name == QStringLiteral("OBS original"));
 	restored.stampSceneNames({{"new", "OBS renamed"}});
 	CHECK(N(restored.nodeAt("cv1", {0})).name == QStringLiteral("OBS renamed"));
 	CHECK(N(restored.nodeAt("cv1", {0})).alias == QStringLiteral("Display title"));
+	const std::vector<LiveCanvas> renamed{{"cv1", "Main", {{"new", "OBS renamed"}}}};
+	CHECK(R(planProjection(restored, renamed), 0).name == QStringLiteral("OBS renamed"));
 	CHECK(restored.setSceneAlias("cv1", {0}, " \t\n "));
 	CHECK(N(restored.nodeAt("cv1", {0})).alias.isEmpty());
 	CHECK(R(planProjection(restored, live), 0).name == QStringLiteral("OBS original"));
@@ -614,6 +616,27 @@ static void test_scene_alias()
 	CHECK(!restored.setSceneAlias("missing", {0}, "Invalid"));
 	CHECK(restored.toJson() == before);
 	CHECK(live[0].scenes[0].name == QStringLiteral("OBS original"));
+}
+
+static void test_sync_sibling_scene_order()
+{
+	TreeStore s;
+	CHECK(s.placeScene("cv1", "a", {}, 0));
+	CHECK(s.insertFolder("cv1", {}, 1, "Folder"));
+	CHECK(s.placeScene("cv1", "b", {}, 2));
+	CHECK(s.placeScene("cv1", "c", {1}, 0));
+	CHECK(s.placeScene("cv1", "d", {1}, 1));
+	CHECK(s.setColor("cv1", {1, 0}, "#123456"));
+
+	const LiveCanvas native{"cv1", "Main", {{"d", "D"}, {"b", "B"}, {"c", "C"}, {"a", "A"}}};
+	CHECK(s.syncSiblingSceneOrder(native));
+	CHECK(N(s.nodeAt("cv1", {0})).uuid == QStringLiteral("b"));
+	CHECK(N(s.nodeAt("cv1", {1})).name == QStringLiteral("Folder"));
+	CHECK(N(s.nodeAt("cv1", {1, 0})).uuid == QStringLiteral("d"));
+	CHECK(N(s.nodeAt("cv1", {1, 1})).uuid == QStringLiteral("c"));
+	CHECK(N(s.nodeAt("cv1", {1, 1})).color == QStringLiteral("#123456"));
+	CHECK(N(s.nodeAt("cv1", {2})).uuid == QStringLiteral("a"));
+	CHECK(!s.syncSiblingSceneOrder(native));
 }
 
 static void test_reset_to_live()
@@ -985,6 +1008,7 @@ int main()
 	test_bulk_color_persistence();
 	test_remove_and_dissolve_live_safety();
 	test_scene_alias();
+	test_sync_sibling_scene_order();
 	test_reset_to_live();
 	test_move_siblings();
 	test_bad_json();

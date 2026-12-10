@@ -18,11 +18,14 @@ MODULE_EXPORT const char *obs_module_name(void)
 
 bool obs_module_load(void)
 {
-	obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
 	ObsBridge::create();
 	auto *dock = new TreeDock();
-	ObsBridge::get()->dock = dock;
-	obs_frontend_add_dock_by_id("scene_anchor_dock", obs_module_text("SceneAnchor.DockTitle"), dock);
+	if (!obs_frontend_add_dock_by_id("scene_anchor_dock", obs_module_text("SceneAnchor.DockTitle"), dock)) {
+		delete dock;
+		ObsBridge::destroy();
+		return false;
+	}
+	obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
 	return true;
 }
 

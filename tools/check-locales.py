@@ -134,7 +134,6 @@ for path in files:
 
 print("\n5. Narrow dock string length check")
 watch = {
-    "SceneAnchor.Search": 30,
     "SceneAnchor.EmptyHint": 130,
     "SceneAnchor.DockTitle": 24,
 }
