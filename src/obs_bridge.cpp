@@ -450,8 +450,13 @@ bool ObsBridge::applyTreeOp(const char *undoName, const std::function<bool()> &o
 	if (!scenesReady_ || option("LayoutLocked", false))
 		return false;
 	const QString before = store.toJson();
-	if (!op())
+	if (!op()) {
+		if (before != store.toJson()) {
+			store.fromJson(before);
+			emit needsRebuild();
+		}
 		return false;
+	}
 	const QString after = store.toJson();
 	if (before == after)
 		return false;
@@ -464,6 +469,9 @@ bool ObsBridge::applyTreeOp(const char *undoName, const std::function<bool()> &o
 		emit needsRebuild();
 		return false;
 	}
+	if (damagedLayout_.isEmpty() && !previous.isForeign() &&
+	    !sj_layout::save(backupFolder(), collectionLabel(), before, live, true))
+		obs_log(LOG_WARNING, "Pre-edit layout backup skipped or failed");
 	damagedLayout_.clear();
 	obs_frontend_add_undo_redo_action(undoName, &ObsBridge::treeRestore, &ObsBridge::treeRestore,
 					  before.toUtf8().constData(), after.toUtf8().constData(), false);

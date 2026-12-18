@@ -485,21 +485,7 @@ TreeDock::TreeDock()
 	connect(btnUp_, &QToolButton::clicked, this, [this] { moveSelection(-1); });
 	connect(btnDown_, &QToolButton::clicked, this, [this] { moveSelection(1); });
 	btnRow->addStretch();
-	btnFindProgram_ = new QToolButton(this);
-	btnFindProgram_->setIcon(style()->standardIcon(QStyle::SP_FileDialogContentsView));
-	btnFindProgram_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.FindProgram")));
-	btnRow->addWidget(btnFindProgram_);
-	connect(btnFindProgram_, &QToolButton::clicked, this, &TreeDock::findProgramScene);
-	btnBackup_ = new QToolButton(this);
-	btnBackup_->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
-	btnBackup_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.BackupLayout")));
-	btnRow->addWidget(btnBackup_);
-	connect(btnBackup_, &QToolButton::clicked, this, &TreeDock::backupLayout);
-	btnRestore_ = new QToolButton(this);
-	btnRestore_->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
-	btnRestore_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.RestoreLayout")));
-	btnRow->addWidget(btnRestore_);
-	connect(btnRestore_, &QToolButton::clicked, this, &TreeDock::restoreLayout);
+
 	btnReset_ = new QToolButton(this);
 	btnReset_->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
 	btnReset_->setToolTip(QString::fromUtf8(obs_module_text("SceneAnchor.Reset")));
@@ -528,6 +514,11 @@ TreeDock::TreeDock()
 		updateLayoutLock();
 	});
 	updateLayoutLock();
+	btnRow->setSpacing(1);
+	for (auto *button : {btnAddScene_, btnAddFolder_, btnRemove_, btnFilters_, btnUp_, btnDown_, btnReset_, btnLayoutLock_}) {
+		button->setIconSize(QSize(15, 15));
+		button->setFixedSize(23, 24);
+	}
 	lay->addLayout(btnRow);
 
 	auto *b = ObsBridge::get();
@@ -758,6 +749,11 @@ void TreeDock::rebuild()
 		} else if (tag.isValid()) {
 			item->setForeground(tag);
 		}
+		if (r.kind == RowPlan::Folder && tag.isValid()) {
+			QColor tint = tag;
+			tint.setAlpha(36);
+			item->setBackground(tint);
+		}
 		parents[r.depth]->appendRow(item);
   if (r.kind == RowPlan::Scene) sceneRowsByUuid_.insert(r.uuid, QPersistentModelIndex(item->index()));
 		parents.resize(r.depth + 1);
@@ -837,7 +833,7 @@ void TreeDock::onSceneStateChanged()
 	const QString prog = b->currentSceneUuid();
 	const QString prev = b->currentPreviewUuid();
 	const QString active = prev.isEmpty() ? prog : prev;
-	btnFindProgram_->setEnabled(!prog.isEmpty());
+	
     const QSet<QString> changed{prog,prev,lastProgram_,activeSceneUuid_};
     QList<QStandardItem *> items;
     for (const auto &uuid : changed) {
@@ -1181,7 +1177,6 @@ void TreeDock::updateLayoutLock()
 	btnUp_->setEnabled(!locked);
 	btnDown_->setEnabled(!locked);
 	btnReset_->setEnabled(!locked);
-	btnRestore_->setEnabled(!locked);
 	view_->setDragDropMode(locked ? QAbstractItemView::NoDragDrop : QAbstractItemView::InternalMove);
 }
 
@@ -1375,5 +1370,10 @@ void TreeDock::onContextMenu(const QPoint &pos)
 			rebuild();
 		});
 	}
+	menu.addSeparator();
+	menu.addAction(QString::fromUtf8(obs_module_text("SceneAnchor.FindProgram")), this, &TreeDock::findProgramScene);
+	menu.addAction(QString::fromUtf8(obs_module_text("SceneAnchor.BackupLayout")), this, &TreeDock::backupLayout);
+	menu.addAction(QString::fromUtf8(obs_module_text("SceneAnchor.RestoreLayout")), this, &TreeDock::restoreLayout)
+		->setEnabled(!btnLayoutLock_->isChecked());
 	menu.exec(view_->viewport()->mapToGlobal(pos));
 }

@@ -33,7 +33,7 @@ inline bool write(const QString &path, const QByteArray &bytes)
     QSaveFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
 }
-inline bool save(const QString &dir, const QString &name, const QString &layout, const std::vector<LiveCanvas> &live)
+inline bool save(const QString &dir, const QString &name, const QString &layout, const std::vector<LiveCanvas> &live, bool beforeEdit = false)
 {
     if (dir.isEmpty() || live.empty() || !QDir().mkpath(dir)) return false;
     const QJsonObject doc{{"format","scene-tree-view-layout"},{"version",1},{"collection",name},
@@ -41,6 +41,7 @@ inline bool save(const QString &dir, const QString &name, const QString &layout,
     const auto bytes = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     TreeStore check;
     if (bytes.size() > 8388608 || !decode(bytes, name, live, check)) return false;
+    if (beforeEdit) return write(dir + "/before-edit.json", bytes);
     const auto path = dir + "/latest.json";
     const auto old = read(path);
     if (old == bytes) return true;
@@ -50,6 +51,7 @@ inline bool save(const QString &dir, const QString &name, const QString &layout,
 inline bool recover(const QString &dir, const QString &name, const std::vector<LiveCanvas> &live, TreeStore &target)
 {
     return !dir.isEmpty() && (decode(read(dir + "/latest.json"),name,live,target) ||
-                             decode(read(dir + "/previous.json"),name,live,target));
+                             decode(read(dir + "/previous.json"),name,live,target) ||
+                             decode(read(dir + "/before-edit.json"),name,live,target));
 }
 }
