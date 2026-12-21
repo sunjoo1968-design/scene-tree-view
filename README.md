@@ -1,3 +1,13 @@
+## SJ-Scene Tree 1.3.1 · SunjooAn
+
+- Stream Deck의 OBS 장면 키, OBS 단축키 등으로 장면을 전환하면 트리에서 해당 장면을 따라갑니다. 화면 밖에 있거나 일부만 보이면 화면 중앙으로 이동하고, 이미 전체 행이 보이면 스크롤 위치를 유지합니다.
+- 접힌 폴더 안의 장면은 최상위부터 해당 폴더까지 자동으로 펼칩니다. 다른 폴더와 다중 선택은 유지합니다. 자동 펼침은 저장된 폴더 배치를 변경하지 않습니다.
+- 스튜디오 모드에서는 미리보기 선택을 따라가며 송출 장면만 바뀌면 해당 송출 행을 보여줍니다. 트리에서 OBS로 중복 전환 명령을 보내지 않습니다.
+
+OBS Studio 33 Windows x64용입니다. 방송 종료 후 OBS를 닫고 SJ-Manager에서 버전 확인 → SJ-Scene Tree 업데이트를 진행하세요. 방송 전 실제 단축키와 Stream Deck으로 장면 이동을 확인하세요.
+
+## 이전 버전 안내
+
 > SJ-Scene Tree 1.3.0 · SunjooAn · OBS 33 Windows x64 · 패키지 sj1
 > 설치 위치는 plugins/sj-scene-tree/sj-scene-tree.dll 입니다. 이전 scene-anchor 폴더와 중복 설치하지 마세요. sj1 ZIP의 Install-SJ33.ps1로 이전합니다. 아래 과거 배포 경로보다 이 안내를 우선합니다.
 

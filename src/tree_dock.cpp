@@ -5,6 +5,7 @@
 #include "obs_bridge.h"
 #include "scene_actions.h"
 #include "scene_row_delegate.h"
+#include "scene_follow.h"
 #include <QColor>
 #include <QApplication>
 #include <QFileDialog>
@@ -523,7 +524,13 @@ TreeDock::TreeDock()
 
 	auto *b = ObsBridge::get();
 	connect(b, &ObsBridge::needsRebuild, this, &TreeDock::rebuild, Qt::QueuedConnection);
-	connect(b, &ObsBridge::sceneCollectionInvalidated, this, [this] { sceneTools_.clearClipboard(); sceneRowsByUuid_.clear(); });
+	connect(b, &ObsBridge::sceneCollectionInvalidated, this, [this] {
+		sceneTools_.clearClipboard();
+		sceneRowsByUuid_.clear();
+		activeSceneUuid_.clear();
+		lastProgram_.clear();
+		pendingFollowUuid_.clear();
+	});
 	connect(b, &ObsBridge::sceneLabelChanged, this, [this](const QString &uuid) {
   auto *bridge = ObsBridge::get();
   if (!bridge || !bridge->sceneOperationsReady() || rebuilding_) return;
@@ -833,6 +840,11 @@ void TreeDock::onSceneStateChanged()
 	const QString prog = b->currentSceneUuid();
 	const QString prev = b->currentPreviewUuid();
 	const QString active = prev.isEmpty() ? prog : prev;
+	const QString follow = SceneFollow::target(prog, active, lastProgram_, activeSceneUuid_);
+	if (!follow.isEmpty())
+		pendingFollowUuid_ = follow;
+	else if (pendingFollowUuid_ != active && pendingFollowUuid_ != prog)
+		pendingFollowUuid_.clear();
 	
     const QSet<QString> changed{prog,prev,lastProgram_,activeSceneUuid_};
     QList<QStandardItem *> items;
@@ -878,6 +890,17 @@ void TreeDock::onSceneStateChanged()
 				const QSignalBlocker blocker(view_->selectionModel());
 				view_->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect |
 											QItemSelectionModel::Rows);
+			}
+		}
+	}
+	// A newly created scene may be announced before its row is built.
+	// Retry only that pending UUID after rebuild; never follow unrelated refreshes.
+	if (!pendingFollowUuid_.isEmpty()) {
+		for (const auto &row : sceneRowsByUuid_.values(pendingFollowUuid_)) {
+			if (row.isValid() && row.data(RoleCollectionGeneration).toULongLong() == b->collectionGeneration() &&
+			    SceneFollow::reveal(*view_, row)) {
+				pendingFollowUuid_.clear();
+				break;
 			}
 		}
 	}
