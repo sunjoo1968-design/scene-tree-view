@@ -644,8 +644,6 @@ TreeDock::TreeDock()
 	renameShortcut->setContext(Qt::WidgetShortcut);
 	connect(renameShortcut, &QShortcut::activated, this, &TreeDock::renameCurrent);
 
-	auto *versionLabel = new QLabel(QStringLiteral("SunjooAn / v%1").arg(QString::fromUtf8(PLUGIN_VERSION)), this);
-	lay->addWidget(versionLabel);
 	obs_log(LOG_INFO, "dock constructed");
 }
 

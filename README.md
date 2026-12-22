@@ -1,3 +1,8 @@
+## SJ-Scene Tree 1.3.2 · SunjooAn
+
+- 독 하단의 버전 표시 한 줄을 제거해 장면 목록 공간을 확보했습니다. 버전은 SJ-Manager에서 확인하세요.
+- 장면 자동 추적, 접힌 폴더 자동 펼침, 기존 트리 배치와 설정은 유지됩니다. OBS 33 Windows x64에서 OBS 종료 후 SJ-Manager의 버전 확인 → SJ-Scene Tree 업데이트를 진행하세요.
+
 ## SJ-Scene Tree 1.3.1 · SunjooAn
 
 - Stream Deck의 OBS 장면 키, OBS 단축키 등으로 장면을 전환하면 트리에서 해당 장면을 따라갑니다. 화면 밖에 있거나 일부만 보이면 화면 중앙으로 이동하고, 이미 전체 행이 보이면 스크롤 위치를 유지합니다.
