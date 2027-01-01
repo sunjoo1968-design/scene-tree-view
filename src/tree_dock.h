@@ -10,6 +10,7 @@
 #include <QTreeView>
 #include <QWidget>
 
+class SceneFinder;
 class QLabel;
 class QHBoxLayout;
 class QToolButton;
@@ -72,6 +73,7 @@ private:
 	bool hintWanted_ = false;
 	QModelIndex findFolderIndex(const QString &canvas, const NodePath &path) const;
 	SceneTools sceneTools_;
+ SceneFinder *finder_=nullptr;
 	QLabel *hint_ = nullptr;
 	QTreeView *view_ = nullptr;
 	AnchorModel *model_ = nullptr;

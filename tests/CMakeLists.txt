@@ -25,3 +25,7 @@ add_test(NAME scene_rows COMMAND test_scene_rows -platform minimal)
 add_executable(test_scene_follow test_scene_follow.cpp)
 target_link_libraries(test_scene_follow PRIVATE Qt6::Widgets)
 add_test(NAME scene_follow COMMAND test_scene_follow -platform minimal)
+
+add_executable(test_scene_graph test_scene_graph.cpp)
+target_link_libraries(test_scene_graph PRIVATE Qt6::Core)
+add_test(NAME scene_graph COMMAND test_scene_graph)

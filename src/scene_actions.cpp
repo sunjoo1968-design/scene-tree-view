@@ -6,6 +6,7 @@
 
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QPointer>
 #include <obs-module.h>
 
@@ -176,11 +177,21 @@ QString duplicate(QWidget *parent, const QString &uuid)
 	if (name.isEmpty())
 		return {};
 
-	const OBSScene original = getScene(targetUuid);
-	if (!original || !guard.canCommit())
+	QMessageBox options(parent);
+ options.setWindowTitle("장면 복제");
+ options.setText("복제한 장면의 소스를 어떻게 사용할까요?");
+ options.setInformativeText("공유하면 소스 설정 변경이 원본에도 적용됩니다. 독립 복제해도 OBS에서 복제할 수 없는 장치 등은 공유될 수 있습니다.");
+ auto *share=options.addButton("공유",QMessageBox::AcceptRole);
+ auto *copy=options.addButton("독립 복제",QMessageBox::ActionRole);
+ options.addButton(QMessageBox::Cancel);
+ options.setDefaultButton(share);
+ options.exec();
+ if(!guard.canCommit()||(options.clickedButton()!=share&&options.clickedButton()!=copy))return {};
+ const OBSScene original = getScene(targetUuid);
+	if (!original || nameInUse(name) || !guard.canCommit())
 		return {};
 
-	const OBSSceneAutoRelease scene = obs_scene_duplicate(original, name.toUtf8().constData(), OBS_SCENE_DUP_REFS);
+	const OBSSceneAutoRelease scene = obs_scene_duplicate(original, name.toUtf8().constData(), options.clickedButton()==copy?OBS_SCENE_DUP_COPY:OBS_SCENE_DUP_REFS);
 	return sceneUuid(scene);
 }
 

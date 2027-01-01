@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "tree_dock.h"
+#include "scene_finder.h"
 #include "obs_bridge.h"
 #include "scene_actions.h"
 #include "scene_row_delegate.h"
@@ -439,7 +440,9 @@ TreeDock::TreeDock()
 	view_->setDragDropMode(QAbstractItemView::InternalMove);
 	view_->setDefaultDropAction(Qt::MoveAction);
 	view_->setDropIndicatorShown(true);
-	lay->addWidget(view_, 1);
+	finder_=new SceneFinder;
+ lay->addWidget(finder_);
+ lay->addWidget(view_, 1);
 
 	hint_ = new QLabel(QString::fromUtf8(obs_module_text("SceneAnchor.EmptyHint")), this);
 	hint_->setWordWrap(true);
@@ -523,9 +526,16 @@ TreeDock::TreeDock()
 	lay->addLayout(btnRow);
 
 	auto *b = ObsBridge::get();
-	connect(b, &ObsBridge::needsRebuild, this, &TreeDock::rebuild, Qt::QueuedConnection);
+	// OBS may emit a burst of list notifications for a single edit.
+ auto *pendingRebuild = new QTimer(this);
+ pendingRebuild->setSingleShot(true);
+ connect(pendingRebuild, &QTimer::timeout, this, &TreeDock::rebuild);
+ connect(b, &ObsBridge::needsRebuild, this, [pendingRebuild] {
+  if (!pendingRebuild->isActive()) pendingRebuild->start(0);
+ });
 	connect(b, &ObsBridge::sceneCollectionInvalidated, this, [this] {
-		sceneTools_.clearClipboard();
+		finder_->reset();
+  sceneTools_.clearClipboard();
 		sceneRowsByUuid_.clear();
 		activeSceneUuid_.clear();
 		lastProgram_.clear();
@@ -538,6 +548,7 @@ TreeDock::TreeDock()
   if (!source) return;
   const QString label = QString::fromUtf8(obs_source_get_name(source));
   obs_source_release(source);
+  finder_->renameScene(uuid,label);
   const auto rows = sceneRowsByUuid_.values(uuid);
   for (const auto &row : rows)
    if (row.isValid() && row.data(RoleCollectionGeneration).toULongLong() == bridge->collectionGeneration() &&
@@ -718,6 +729,7 @@ void TreeDock::rebuild()
 	if (b->store.placeMissingScenesAtRoot(live))
 		b->markDirty();
 	const auto plan = planProjection(b->store, live);
+ finder_->indexScenes(plan);
 
 	sceneRowsByUuid_.clear();
  model_->removeRows(0, model_->rowCount());
@@ -838,7 +850,8 @@ void TreeDock::onSceneStateChanged()
 	const QString prog = b->currentSceneUuid();
 	const QString prev = b->currentPreviewUuid();
 	const QString active = prev.isEmpty() ? prog : prev;
-	const QString follow = SceneFollow::target(prog, active, lastProgram_, activeSceneUuid_);
+	finder_->state(prog,prev);
+ const QString follow = SceneFollow::target(prog, active, lastProgram_, activeSceneUuid_);
 	if (!follow.isEmpty())
 		pendingFollowUuid_ = follow;
 	else if (pendingFollowUuid_ != active && pendingFollowUuid_ != prog)
@@ -1301,7 +1314,9 @@ void TreeDock::onContextMenu(const QPoint &pos)
 	if (kind == RowPlan::Scene) {
 		const QString uuid = it->data(RoleUuid).toString();
 		const QString cv = it->data(RoleCanvas).toString();
-		auto *duplicate = menu.addAction(obsLabel("Duplicate", "Duplicate"));
+		auto *star=menu.addAction(ObsBridge::get()->favorites.contains(uuid)?"★ 즐겨찾기 해제":"☆ 즐겨찾기 추가");
+  connect(star,&QAction::triggered,this,[this,uuid,context]{if(context.isValid())finder_->toggle(uuid);});
+  auto *duplicate = menu.addAction(obsLabel("Duplicate", "Duplicate"));
 		duplicate->setEnabled(!locked);
 		connect(duplicate, &QAction::triggered, this, [this, context] {
 			if (context.isValid())

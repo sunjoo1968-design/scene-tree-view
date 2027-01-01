@@ -5,6 +5,7 @@
 #include "projection.h"
 #include "tree_store.h"
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QPointer>
 #include <functional>
@@ -20,6 +21,7 @@ public:
 	static void destroy();
 
 	TreeStore store;
+ QSet<QString> favorites;
 	static QString backupFolder();
 
 	std::vector<LiveCanvas> liveCanvases() const;

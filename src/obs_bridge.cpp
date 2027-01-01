@@ -121,7 +121,8 @@ void ObsBridge::frontendSaveLoad(obs_data_t *save_data, bool saving, void *ptr)
 				uuidToName[sc.uuid] = sc.name;
 		b->store.stampSceneNames(uuidToName);
 
-		const auto layout = b->store.toJson();
+		obs_data_set_string(save_data,"sj_tree_stars",b->favorites.values().join(",").toUtf8().constData());
+  const auto layout = b->store.toJson();
         if (!b->damagedLayout_.isEmpty()) {
             obs_data_set_string(save_data, "scene_anchor", b->damagedLayout_.toUtf8().constData());
             return;
@@ -131,7 +132,10 @@ void ObsBridge::frontendSaveLoad(obs_data_t *save_data, bool saving, void *ptr)
             !sj_layout::save(backupFolder(), collectionLabel(), layout, live))
             obs_log(LOG_WARNING, "Layout backup skipped or failed");
 	} else {
-		const char *json = obs_data_get_string(save_data, "scene_anchor");
+		b->favorites.clear();
+  for(const auto &id:QString::fromUtf8(obs_data_get_string(save_data,"sj_tree_stars")).split(",",Qt::SkipEmptyParts))
+   if(id.size()==36)b->favorites.insert(id);
+  const char *json = obs_data_get_string(save_data, "scene_anchor");
         b->damagedLayout_.clear();
         b->store.clear();
         if (json && *json) {
