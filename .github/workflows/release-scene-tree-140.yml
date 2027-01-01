@@ -1,0 +1,31 @@
+name: Publish SJ-Scene Tree v1.4.0
+on:
+  push:
+    branches: ['release/sj-scene-tree-v1.4.0']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'sunjoo1968-design/scene-tree-view'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify archive and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' repos/sunjoo1968-design/scene-tree-view/git/blobs/af22f9f61ca30d2821403efe8780dc3677cc7ae8 > SJ-Scene-Tree-v1.4.0-OBS33-win64-sj1.zip
+          echo 'b8944edb69a1525741c4c6a6064624684289f421686314200800a214d323f3c1  SJ-Scene-Tree-v1.4.0-OBS33-win64-sj1.zip' | sha256sum -c -
+          cat > notes.md <<'NOTES'
+          ## SJ-Scene Tree 1.4.0 · SunjooAn
+          
+          - 장면 검색, 장면 모음별 즐겨찾기, 최근 송출 20개를 지원합니다.
+          - 참조 관계에서 소스 변경의 영향을 받는 중첩 장면을 확인할 수 있습니다.
+          - 미사용 소스 후보와 누락된 로컬 미디어 경로를 검사합니다. 변경 후 ↻로 다시 검사하세요.
+          - 장면 복제 시 공유 또는 독립 복제를 선택합니다. OBS에서 복제할 수 없는 장치는 공유될 수 있습니다.
+          - 연속된 장면 목록 변경 알림을 모아 트리 갱신 횟수를 줄였습니다.
+          
+          OBS Studio 33 · Windows x64 전용입니다. OBS 종료 후 SJ-Manager에서 업데이트하세요.
+          NOTES
+          gh release create v1.4.0 SJ-Scene-Tree-v1.4.0-OBS33-win64-sj1.zip --repo sunjoo1968-design/scene-tree-view --target affc6a0c7b5d32bd2063b6e7d46b7b8a3509be18 --title 'SJ-Scene Tree v1.4.0' --notes-file notes.md --latest
